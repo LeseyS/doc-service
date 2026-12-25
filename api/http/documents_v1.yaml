@@ -1,0 +1,645 @@
+openapi: 3.0.3
+info:
+  title: Сервис документов
+  version: 1.0.0
+  description: |
+    Для регистрации нужен токен администратора. После входа используйте токен
+    сессии из `response.token`. Сессия действует до 24 часов и завершается
+    при выходе, вытеснении из кеша или перезапуске приложения.
+    Для неподдерживаемого метода сервер возвращает 405.
+servers:
+  - url: http://localhost:8080/api
+    description: Локальный сервер
+tags:
+  - name: Auth
+    description: Регистрация и управление сессиями
+  - name: Documents
+    description: Загрузка, чтение и удаление документов
+
+paths:
+  /register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Зарегистрировать пользователя
+      requestBody:
+        required: true
+        description: Токен администратора передаётся в поле token. Размер тела до 64 КиБ.
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+      responses:
+        '200':
+          description: Пользователь зарегистрирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterOutput'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth:
+    post:
+      tags: [Auth]
+      operationId: auth
+      summary: Получить токен сессии
+      requestBody:
+        required: true
+        description: Размер тела до 64 КиБ.
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AuthInput'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthInput'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AuthInput'
+      responses:
+        '200':
+          description: Сессия создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthOutput'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/{token}:
+    delete:
+      tags: [Auth]
+      operationId: logout
+      summary: Завершить сессию
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/SessionToken'
+      responses:
+        '200':
+          description: Ключ в response совпадает с токеном завершённой сессии.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Confirmation'
+              example:
+                response:
+                  ABCDEFGHIJKLMNOPQRSTUVWXYZ: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /docs:
+    post:
+      tags: [Documents]
+      operationId: createDocument
+      summary: Загрузить один документ
+      description: |
+        Передайте токен сессии в `meta.token`. Размер всего запроса до 10 МиБ.
+        Поля `meta` и `json` передаются как поля формы без имени файла.
+        Если хотя бы один логин из `meta.grant` ещё не зарегистрирован,
+        сервер отклоняет весь запрос с кодом 400.
+
+        * Для JSON-документа передайте `json` и укажите `meta.file=false` или опустите этот флаг.
+        * Для файла передайте одну часть `file` с именем файла, укажите `meta.file=true`
+          и задайте `meta.mime`. Можно дополнительно передать поле `json`.
+          При нескольких файлах в поле `file` сервер вернёт 400.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentInput'
+            encoding:
+              meta:
+                contentType: application/json
+            examples:
+              jsonDocument:
+                summary: Личный JSON-документ
+                value:
+                  meta:
+                    token: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+                    name: note.json
+                    file: false
+                  json: '{"message":"Привет"}'
+      responses:
+        '200':
+          description: Сервер возвращает переданные данные JSON и имя файла из meta.name, если они есть.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateDocumentOutput'
+              examples:
+                jsonDocument:
+                  value:
+                    data:
+                      json: {message: Привет}
+                fileDocument:
+                  value:
+                    data:
+                      file: photo.jpg
+                      json: {caption: Отпуск}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    get:
+      tags: [Documents]
+      operationId: getDocuments
+      summary: Получить список доступных документов
+      description: |
+        По умолчанию возвращаются собственные документы. Для другого владельца
+        видны публичные документы и документы с логином читателя в `grant`.
+        Сортировка по имени, времени создания и UUID по возрастанию.
+      security:
+        - SessionQuery: []
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/FilterKey'
+        - $ref: '#/components/parameters/FilterValue'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: При отсутствии совпадений data.docs содержит пустой массив.
+          headers:
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetDocumentsOutput'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    head:
+      tags: [Documents]
+      operationId: headDocuments
+      summary: Получить заголовки списка документов
+      description: Статус и заголовки как у GET с теми же параметрами. Тело ответа отсутствует при любом статусе.
+      security:
+        - SessionQuery: []
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/FilterKey'
+        - $ref: '#/components/parameters/FilterValue'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Заголовки JSON-списка
+          headers:
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+        '400':
+          description: Некорректный фильтр или лимит
+        '401':
+          description: Требуется действующая сессия
+        '500':
+          description: Внутренняя ошибка сервера
+
+  /docs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Идентификатор из списка документов
+        schema:
+          $ref: '#/components/schemas/DocumentID'
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Скачать файл или получить JSON-документ
+      description: |
+        Доступ есть у владельца, пользователей из `grant` и всех авторизованных
+        пользователей для публичного документа. Если при загрузке переданы
+        и файл, и JSON, сервер отдаёт файл с указанным в `meta.mime` типом.
+      security:
+        - SessionQuery: []
+      responses:
+        '200':
+          description: JSON-документ в поле data либо содержимое файла с заголовком Content-Disposition.
+          headers:
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+            Content-Disposition:
+              $ref: '#/components/headers/ContentDisposition'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetDocumentOutput'
+              example:
+                data: {message: Привет}
+            '*/*':
+              schema:
+                type: string
+                format: binary
+                description: Файл с исходным MIME-типом
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    head:
+      tags: [Documents]
+      operationId: headDocument
+      summary: Получить заголовки документа
+      description: Статус, MIME-тип и размер соответствуют GET. Тело ответа отсутствует при любом статусе.
+      security:
+        - SessionQuery: []
+      responses:
+        '200':
+          description: Заголовки документа
+          headers:
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+            Content-Disposition:
+              $ref: '#/components/headers/ContentDisposition'
+        '400':
+          description: Некорректный UUID
+        '401':
+          description: Требуется действующая сессия
+        '403':
+          description: Доступ к документу запрещён
+        '404':
+          description: Документ отсутствует
+        '500':
+          description: Внутренняя ошибка сервера
+
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Удалить свой документ
+      description: Если документ отсутствует или принадлежит другому пользователю, сервер возвращает 403.
+      security:
+        - SessionQuery: []
+      responses:
+        '200':
+          description: Ключ в response совпадает с UUID удалённого документа.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Confirmation'
+              example:
+                response:
+                  550e8400-e29b-41d4-a716-446655440000: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    SessionQuery:
+      type: apiKey
+      in: query
+      name: token
+      description: Токен из response.token при входе через POST /auth.
+
+  parameters:
+    Owner:
+      name: login
+      in: query
+      description: Логин владельца. По умолчанию используется логин текущего пользователя.
+      schema:
+        $ref: '#/components/schemas/Login'
+    FilterKey:
+      name: key
+      in: query
+      description: Поле для точного совпадения. Передаётся вместе с value.
+      schema:
+        type: string
+        enum: [id, name, mime, file, public, created, grant]
+      example: mime
+    FilterValue:
+      name: value
+      in: query
+      description: |
+        Значение для key. Для grant укажите один логин, для file и public —
+        true или false, для created — время UTC в формате YYYY-MM-DD HH:mm:ss.
+      schema:
+        type: string
+        minLength: 1
+      example: image/jpeg
+    Limit:
+      name: limit
+      in: query
+      description: Максимальное число документов в ответе
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+
+  headers:
+    ContentLength:
+      description: Размер тела соответствующего ответа GET в байтах
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+    ContentDisposition:
+      description: Для файлов содержит тип attachment и имя документа.
+      schema:
+        type: string
+      example: attachment; filename=photo.jpg
+
+  responses:
+    BadRequest:
+      description: Некорректные параметры, занятый логин или превышение размера запроса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: {code: 400, text: invalid parameters}
+    Unauthorized:
+      description: Отсутствует или недействителен токен либо неверны учётные данные
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: {code: 401, text: unauthorized}
+    Forbidden:
+      description: Операция с документом запрещена
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: {code: 403, text: forbidden}
+    NotFound:
+      description: Документ отсутствует
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: {code: 404, text: document not found}
+    InternalError:
+      description: Внутренняя ошибка сервера
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: {code: 500, text: Internal Server Error}
+
+  schemas:
+    Login:
+      type: string
+      minLength: 8
+      pattern: '^[a-zA-Z0-9]{8,}$'
+      example: reader01
+    SessionToken:
+      type: string
+      minLength: 1
+      example: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    DocumentID:
+      type: string
+      format: uuid
+      example: 550e8400-e29b-41d4-a716-446655440000
+    RegisterInput:
+      type: object
+      required: [token, login, pswd]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: Токен администратора из ADMIN_TOKEN
+          writeOnly: true
+        login:
+          $ref: '#/components/schemas/Login'
+        pswd:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 8
+          maxLength: 72
+          description: Нужны заглавная и строчная буквы, цифра и специальный символ. Максимум 72 байта в UTF-8.
+          example: Strong1!
+    RegisterOutput:
+      type: object
+      required: [response]
+      properties:
+        response:
+          type: object
+          required: [login]
+          properties:
+            login:
+              $ref: '#/components/schemas/Login'
+    AuthInput:
+      type: object
+      required: [login, pswd]
+      properties:
+        login:
+          $ref: '#/components/schemas/Login'
+        pswd:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 1
+          example: Strong1!
+    AuthOutput:
+      type: object
+      required: [response]
+      properties:
+        response:
+          type: object
+          required: [token]
+          properties:
+            token:
+              $ref: '#/components/schemas/SessionToken'
+
+    DocumentMeta:
+      type: object
+      required: [token, name]
+      properties:
+        token:
+          $ref: '#/components/schemas/SessionToken'
+        name:
+          type: string
+          minLength: 1
+          description: Имя должно содержать хотя бы один непробельный символ. Запрещены NUL, CR и LF.
+          example: photo.jpg
+        file:
+          type: boolean
+          default: false
+          description: При true требуется файл и его MIME-тип.
+        mime:
+          type: string
+          description: MIME-тип файла. Для JSON сервер устанавливает application/json.
+          example: image/jpeg
+        public:
+          type: boolean
+          default: false
+          description: Разрешить чтение всем пользователям с активной сессией
+        grant:
+          type: array
+          description: Логины уже зарегистрированных пользователей, которым разрешено чтение
+          items:
+            $ref: '#/components/schemas/Login'
+          example: [reader02]
+      example:
+        token: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+        name: photo.jpg
+        file: true
+        mime: image/jpeg
+        public: false
+        grant: [reader02]
+    CreateDocumentInput:
+      type: object
+      required: [meta]
+      properties:
+        meta:
+          $ref: '#/components/schemas/DocumentMeta'
+        json:
+          type: string
+          description: Текст любого корректного JSON-значения, включая null.
+          example: '{"message":"Привет"}'
+        file:
+          type: string
+          format: binary
+          description: Один файл, в том числе нулевой длины
+      oneOf:
+        - title: JSON-документ
+          required: [json]
+          not:
+            required: [file]
+          properties:
+            meta:
+              properties:
+                file:
+                  type: boolean
+                  enum: [false]
+        - title: Файл с необязательным JSON
+          required: [file]
+          properties:
+            meta:
+              required: [file, mime]
+              properties:
+                file:
+                  type: boolean
+                  enum: [true]
+    CreateDocumentOutput:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            json:
+              $ref: '#/components/schemas/JSONValue'
+            file:
+              type: string
+              description: Имя из meta.name
+              example: photo.jpg
+    DocumentInfo:
+      type: object
+      required: [id, name, mime, file, public, created, grant]
+      properties:
+        id:
+          $ref: '#/components/schemas/DocumentID'
+        name:
+          type: string
+          example: photo.jpg
+        mime:
+          type: string
+          example: image/jpeg
+        file:
+          type: boolean
+          example: true
+        public:
+          type: boolean
+          example: false
+        created:
+          type: string
+          description: Дата и время создания в UTC
+          pattern: '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$'
+          example: '2026-12-23 15:17:21'
+        grant:
+          type: array
+          items:
+            $ref: '#/components/schemas/Login'
+          example: [reader02]
+    GetDocumentsOutput:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [docs]
+          properties:
+            docs:
+              type: array
+              items:
+                $ref: '#/components/schemas/DocumentInfo'
+    GetDocumentOutput:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/JSONValue'
+    JSONValue:
+      description: Любое JSON-значение, включая объект, массив, строку, число, логическое значение или null.
+      nullable: true
+    Confirmation:
+      type: object
+      required: [response]
+      properties:
+        response:
+          type: object
+          minProperties: 1
+          maxProperties: 1
+          additionalProperties:
+            type: boolean
+            enum: [true]
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, text]
+          properties:
+            code:
+              type: integer
+              description: HTTP-статус ответа
+            text:
+              type: string
